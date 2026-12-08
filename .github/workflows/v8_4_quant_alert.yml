@@ -1,6 +1,10 @@
 name: V8.4 NSE Quant-Only Research Alert
 
 on:
+  # Run automatically on NSE trading weekdays after the cash-market close.
+  # 10:20 UTC = 15:50 India time. GitHub may start scheduled jobs a little late.
+  schedule:
+    - cron: "20 10 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -9,6 +13,10 @@ permissions:
 jobs:
   quant-alert:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: nse-quant-alert
+      cancel-in-progress: false
 
     steps:
 
@@ -67,7 +75,24 @@ jobs:
           echo "OK: V8_4_nse_quant_only.py found."
 
       # ------------------------------------------------------------
-      # 4. Install dependencies
+      # 4. Confirm Telegram secrets before spending time on the scan
+      # ------------------------------------------------------------
+      - name: Validate Telegram configuration
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          set -e
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::error::Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID."
+            echo "Add both under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          echo "Telegram secrets are present (values are not displayed)."
+
+      # ------------------------------------------------------------
+      # 5. Install dependencies
       # ------------------------------------------------------------
       - name: Install dependencies
         shell: bash
@@ -78,7 +103,7 @@ jobs:
           python -m pip install -r requirements.txt
 
       # ------------------------------------------------------------
-      # 5. Verify Python/scikit-learn environment
+      # 6. Verify Python/scikit-learn environment
       # ------------------------------------------------------------
       - name: Show Python environment
         shell: bash
@@ -90,7 +115,7 @@ jobs:
           python -c "import yfinance; print('yfinance:', yfinance.__version__)"
 
       # ------------------------------------------------------------
-      # 6. Compile before running
+      # 7. Compile before running
       # ------------------------------------------------------------
       - name: Syntax check V8.4
         shell: bash
@@ -100,7 +125,7 @@ jobs:
           echo "V8.4 syntax check PASSED."
 
       # ------------------------------------------------------------
-      # 7. Create output directories
+      # 8. Create output directories
       # ------------------------------------------------------------
       - name: Prepare directories
         shell: bash
@@ -110,15 +135,16 @@ jobs:
           mkdir -p data
 
       # ------------------------------------------------------------
-      # 8. Run V8.4
+      # 9. Run V8.4
       # ------------------------------------------------------------
       - name: Run V8.4 NSE Quant
         env:
-          BACKTEST_PERIOD: "6y"
+          LIVE_PERIOD: "2y"
+          RUN_BACKTEST: "0"
+          HORIZON: "10"
           PYTHONUNBUFFERED: "1"
 
-          # Telegram is optional.
-          # The Python program should read these only if configured.
+          # Telegram is required for this alert workflow.
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
@@ -133,7 +159,7 @@ jobs:
           python V8_4_nse_quant_only.py
 
       # ------------------------------------------------------------
-      # 9. Show generated files
+      # 10. Show generated files
       # ------------------------------------------------------------
       - name: Show outputs
         if: always()
@@ -152,7 +178,7 @@ jobs:
           find output -maxdepth 3 -type f -print 2>/dev/null || true
 
       # ------------------------------------------------------------
-      # 10. Upload audit/output
+      # 11. Upload audit/output
       # ------------------------------------------------------------
       - name: Upload V8.4 audit
         if: always()

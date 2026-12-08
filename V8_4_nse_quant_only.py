@@ -2079,70 +2079,74 @@ def live_scan(
 def telegram_send(text):
 
     if not SEND_TELEGRAM:
-
-        print(
-            "Telegram disabled."
-        )
-
+        print("Telegram disabled by SEND_TELEGRAM=0.")
         return False
 
-    token = os.getenv(
-        "TELEGRAM_BOT_TOKEN",
-        ""
-    ).strip()
-
-    chat_id = os.getenv(
-        "TELEGRAM_CHAT_ID",
-        ""
-    ).strip()
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
     if not token or not chat_id:
-
-        print(
-            "Telegram not configured."
+        raise RuntimeError(
+            "Telegram credentials are missing. Configure "
+            "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in GitHub "
+            "Settings > Secrets and variables > Actions."
         )
 
-        return False
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
 
-    url = (
-        "https://api.telegram.org/"
-        f"bot{token}/sendMessage"
-    )
+    # Telegram message limit is 4096 characters. Keep a safety margin.
+    chunks = [
+        text[i:i + 3900]
+        for i in range(0, len(text), 3900)
+    ] or ["NSE Quant alert completed, but the message was empty."]
 
-    try:
+    for chunk_number, chunk in enumerate(chunks, start=1):
+        last_error = None
 
-        response = requests.post(
-            url,
-            json={
-                "chat_id": chat_id,
-                "text": text[:4000],
-                "disable_web_page_preview": True,
-            },
-            timeout=30,
-        )
+        for attempt in range(1, 4):
+            try:
+                response = requests.post(
+                    url,
+                    json={
+                        "chat_id": chat_id,
+                        "text": chunk,
+                        "disable_web_page_preview": True,
+                    },
+                    timeout=30,
+                )
 
-        print(
-            "Telegram status:",
-            response.status_code
-        )
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = {}
 
-        if not response.ok:
+                if response.ok and payload.get("ok") is True:
+                    print(
+                        f"Telegram message {chunk_number}/{len(chunks)} "
+                        f"sent successfully (attempt {attempt})."
+                    )
+                    last_error = None
+                    break
+
+                last_error = (
+                    f"HTTP {response.status_code}: "
+                    f"{payload or response.text[:500]}"
+                )
+
+            except requests.RequestException as exc:
+                last_error = str(exc)
 
             print(
-                "Telegram response:",
-                response.text[:1000]
+                f"Telegram attempt {attempt}/3 failed: {last_error}"
             )
 
-        return response.ok
+        if last_error is not None:
+            raise RuntimeError(
+                f"Telegram delivery failed for message "
+                f"{chunk_number}/{len(chunks)}: {last_error}"
+            )
 
-    except Exception as exc:
-
-        print(
-            "Telegram error:",
-            exc
-        )
-
-        return False
+    return True
 
 
 # ============================================================================
@@ -2699,6 +2703,18 @@ def run_backtest(
 
 def main():
 
+    # Fail immediately rather than spending time downloading/training
+    # when the Telegram destination is not configured.
+    if SEND_TELEGRAM:
+        if not os.getenv("TELEGRAM_BOT_TOKEN", "").strip():
+            raise RuntimeError(
+                "TELEGRAM_BOT_TOKEN is missing from the environment."
+            )
+        if not os.getenv("TELEGRAM_CHAT_ID", "").strip():
+            raise RuntimeError(
+                "TELEGRAM_CHAT_ID is missing from the environment."
+            )
+
     print("=" * 78)
 
     print(
@@ -2930,9 +2946,12 @@ def main():
 
     print("=" * 78)
 
-    sent = telegram_send(
-        text
-    )
+    sent = telegram_send(text)
+
+    if SEND_TELEGRAM and not sent:
+        raise RuntimeError(
+            "Telegram alert was not delivered; refusing to mark run successful."
+        )
 
     # ---------------------------------------------------------------
     # Final run audit
